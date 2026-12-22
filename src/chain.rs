@@ -57,6 +57,11 @@ pub const EN2_SIZE: usize = 4;
 /// Outputs: the whole value to the pool's script, then the witness commitment when the template has one.
 /// Sequence and lock time as the node's own miner sets them (0xfffffffe, height - 1).
 pub fn coinbase_parts(height: u64, tag: &[u8], value: u64, pool_script: &[u8], witness_commitment: Option<&[u8]>) -> (Vec<u8>, Vec<u8>) {
+    (coinbase_head(height, tag), coinbase_tail(height, tag, &[(value, pool_script)], witness_commitment))
+}
+
+/// coinb1: everything up to the extra nonces (the same for every payee).
+pub fn coinbase_head(height: u64, tag: &[u8]) -> Vec<u8> {
     assert!(tag.len() <= 64);
     let hs = script_height(height);
     let script_len = hs.len() + 1 + EN1_SIZE + EN2_SIZE + 1 + tag.len();
@@ -68,20 +73,29 @@ pub fn coinbase_parts(height: u64, tag: &[u8], value: u64, pool_script: &[u8], w
     compact_size(script_len as u64, &mut c1);
     c1.extend_from_slice(&hs);
     c1.push((EN1_SIZE + EN2_SIZE) as u8);
+    c1
+}
+
+/// coinb2: the tag, the outputs (value, script) in order, the witness commitment when there is one, the lock time.
+/// 22 Dec 2026: a solo coinbase pays the miner's own script (one output; a solo fee would be a second output to the
+/// pool), a PPLNS one the pool's.
+pub fn coinbase_tail(height: u64, tag: &[u8], outputs: &[(u64, &[u8])], witness_commitment: Option<&[u8]>) -> Vec<u8> {
     let mut c2 = vec![tag.len() as u8];
     c2.extend_from_slice(tag);
     c2.extend_from_slice(&0xffff_fffeu32.to_le_bytes());
-    compact_size(1 + witness_commitment.is_some() as u64, &mut c2);
-    c2.extend_from_slice(&value.to_le_bytes());
-    compact_size(pool_script.len() as u64, &mut c2);
-    c2.extend_from_slice(pool_script);
+    compact_size(outputs.len() as u64 + witness_commitment.is_some() as u64, &mut c2);
+    for (value, script) in outputs {
+        c2.extend_from_slice(&value.to_le_bytes());
+        compact_size(script.len() as u64, &mut c2);
+        c2.extend_from_slice(script);
+    }
     if let Some(w) = witness_commitment {
         c2.extend_from_slice(&0u64.to_le_bytes());
         compact_size(w.len() as u64, &mut c2);
         c2.extend_from_slice(w);
     }
     c2.extend_from_slice(&(height.saturating_sub(1) as u32).to_le_bytes());
-    (c1, c2)
+    c2
 }
 
 /// Bitcoin's merkle root (odd last node paired with itself); leaves are txids in raw byte order.
@@ -196,5 +210,23 @@ mod tests {
         assert_eq!(c1[41] as usize, 4 + 1 + 8 + 1 + 12);
         assert_eq!(*c1.last().unwrap(), 8);
         assert_eq!(&c2[c2.len() - 4..], &2_675_755u32.to_le_bytes());
+    }
+
+    #[test]
+    fn coinbase_tail_outputs() {
+        let tag: &[u8] = b"/KoboldPool/";
+        let (pool, miner): (&[u8], &[u8]) = (&[0x00, 0x14, 1, 2], &[0x00, 0x14, 9, 9, 9]);
+        // One output to the pool: the same bytes as before.
+        let (_, c2) = coinbase_parts(500, tag, 1000, pool, Some(&[0x6a, 0x24]));
+        assert_eq!(coinbase_tail(500, tag, &[(1000, pool)], Some(&[0x6a, 0x24])), c2);
+        // Solo with a fee: miner first, pool second, then the commitment.
+        let t = coinbase_tail(500, tag, &[(995, miner), (5, pool)], None);
+        let o = 1 + tag.len() + 4;
+        assert_eq!(t[o], 2);
+        assert_eq!(&t[o + 1..o + 9], &995u64.to_le_bytes());
+        assert_eq!(&t[o + 9..o + 15], &[5, 0x00, 0x14, 9, 9, 9]);
+        assert_eq!(&t[o + 15..o + 23], &5u64.to_le_bytes());
+        assert_eq!(&t[o + 23..o + 28], &[4, 0x00, 0x14, 1, 2]);
+        assert_eq!(t.len(), o + 28 + 4);
     }
 }

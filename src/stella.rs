@@ -26,6 +26,10 @@ pub enum Bad {
     Offset,
 }
 
+/// Reply to a share whose offset is too large: starts with the old text (logs, scanner), then says what to do.
+pub const OFFSET_TOO_LARGE: &str =
+    "offset too large: the nonce does not fit this job's difficulty (miner bug or wrong job); update or restart your miner";
+
 /// The first 65,536 primes (2 .. 821,641), as Riecoin Core's primeTable.
 pub fn prime_table() -> &'static [u32] {
     static TABLE: OnceLock<Vec<u32>> = OnceLock::new();
@@ -242,6 +246,12 @@ pub fn estimate_p(at: f64, above: f64, pattern_len: usize, kmin: u32) -> Option<
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn offset_reply_says_what_to_do() {
+        assert!(super::OFFSET_TOO_LARGE.starts_with("offset too large"));
+        assert!(super::OFFSET_TOO_LARGE.contains("update or restart your miner"));
+    }
+
     use super::*;
 
     #[test]
